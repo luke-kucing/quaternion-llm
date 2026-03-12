@@ -19,8 +19,11 @@ import torch
 import torch.nn as nn
 
 from quaternion_llm.model import QLLM, CONFIGS as MODEL_CONFIGS
-from train.config import TRAIN_CONFIGS
-from train.data import make_dataloader
+
+import sys, os
+sys.path.insert(0, os.path.dirname(__file__))
+from config import TRAIN_CONFIGS
+from data import make_dataloader
 
 
 def get_device(preference: str = "auto") -> torch.device:
