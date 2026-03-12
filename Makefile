@@ -1,4 +1,4 @@
-.PHONY: install verify test train-350m benchmark clean fmt
+.PHONY: install install-kernels verify test benchmark smoke train-small train-350m fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -16,17 +16,21 @@ verify:
 test:
 	uv run pytest tests/ -v
 
-# Benchmark Triton kernel vs PyTorch reference
+# Benchmark scan throughput: sequential vs parallel (CPU/MPS)
 benchmark:
 	uv run scripts/benchmark_kernel.py
 
-# Train 350M baseline (pure recurrent)
-train-350m:
-	uv run train/train.py --config 350M
+# Smoke test: ~1000 samples, tiny model, validates full pipeline on CPU
+smoke:
+	uv run train/train.py --config smoke
 
-# Train 350M hybrid (recurrent + attention every 6th layer)
-train-350m-hybrid:
-	uv run train/train.py --config 350M-hybrid
+# Train small model on TinyStories (validates architecture learns)
+train-small:
+	uv run train/train.py --config tinystories-small
+
+# Train 350M on TinyStories
+train-350m:
+	uv run train/train.py --config tinystories
 
 # Format
 fmt:

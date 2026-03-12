@@ -14,23 +14,21 @@ from .layer import QLLMLayer
 
 @dataclass
 class QLLMConfig:
-    vocab_size: int = 32000
+    # SmolLM2 tokenizer vocab size (modern BPE, replaces GPT-2's 50257)
+    vocab_size: int = 49152
     d_model: int = 1024
     n_channels: int = 1024   # K: quaternion channels per layer
     n_layers: int = 24
     max_seq_len: int = 8192
-    # Hybrid: insert full attention every `attn_every` layers (0 = pure recurrent)
-    attn_every: int = 0
 
 
 # Matched parameter budgets for scaling experiments
 CONFIGS = {
-    "350M": QLLMConfig(d_model=1024, n_channels=1024, n_layers=24),
-    "1.3B": QLLMConfig(d_model=2048, n_channels=2048, n_layers=24),
-    "3B":   QLLMConfig(d_model=2560, n_channels=2560, n_layers=32),
-    # Hybrid variants
-    "350M-hybrid": QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, attn_every=6),
-    "1.3B-hybrid": QLLMConfig(d_model=2048, n_channels=2048, n_layers=24, attn_every=6),
+    "tiny":  QLLMConfig(vocab_size=49152, d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),
+    "small": QLLMConfig(vocab_size=49152, d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=512),
+    "350M":  QLLMConfig(vocab_size=49152, d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),
+    "1.3B":  QLLMConfig(vocab_size=49152, d_model=2048, n_channels=2048, n_layers=24, max_seq_len=8192),
+    "3B":    QLLMConfig(vocab_size=49152, d_model=2560, n_channels=2560, n_layers=32, max_seq_len=8192),
 }
 
 
