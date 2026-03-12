@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -51,6 +51,10 @@ train-7b-thor:
 
 train-13b-thor:
 	uv run train/train.py --config 13B-thor
+
+# Dilution horizon diagnostic — runs on CPU, no checkpoint needed
+eval-retention:
+	uv run eval/retention.py
 
 # Format
 fmt:
