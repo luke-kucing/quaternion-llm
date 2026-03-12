@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark smoke train-small train-350m fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b train-3b train-7b fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -20,7 +20,10 @@ test:
 benchmark:
 	uv run scripts/benchmark_kernel.py
 
-# Smoke test: ~1000 samples, tiny model, validates full pipeline on CPU
+# Full CI pipeline: math validation + tests + smoke train
+ci: verify test smoke
+
+# Smoke test: ~1000 samples, tiny model, validates full pipeline on CPU/MPS
 smoke:
 	uv run train/train.py --config smoke
 
@@ -28,9 +31,18 @@ smoke:
 train-small:
 	uv run train/train.py --config tinystories-small
 
-# Train 350M on TinyStories
-train-350m:
+# GPU training targets (run on Linux box)
+train-360m:
 	uv run train/train.py --config tinystories
+
+train-1b:
+	uv run train/train.py --config 1B
+
+train-3b:
+	uv run train/train.py --config 3B
+
+train-7b:
+	uv run train/train.py --config 7B
 
 # Format
 fmt:

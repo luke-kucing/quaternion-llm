@@ -68,11 +68,46 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
     ),
     # Full TinyStories run
     "tinystories": TrainConfig(
-        model_size="350M",
+        model_size="360M",
         seq_len=512,
         batch_size=8,
         learning_rate=1e-4,
         warmup_steps=500,
         num_epochs=3,
+    ),
+
+    # GPU training configs — tune batch_size to VRAM
+    "1B": TrainConfig(
+        model_size="1B",
+        seq_len=2048,
+        batch_size=4,
+        learning_rate=3e-4,
+        warmup_steps=1000,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+    "3B": TrainConfig(
+        model_size="3B",
+        seq_len=2048,
+        batch_size=2,
+        learning_rate=2e-4,
+        warmup_steps=1000,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+    "7B": TrainConfig(
+        model_size="7B",
+        seq_len=2048,
+        batch_size=1,
+        learning_rate=1e-4,
+        warmup_steps=2000,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
     ),
 }

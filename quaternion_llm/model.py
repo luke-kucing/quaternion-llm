@@ -22,13 +22,20 @@ class QLLMConfig:
     max_seq_len: int = 8192
 
 
-# Matched parameter budgets for scaling experiments
+# Matched parameter budgets for scaling experiments.
+# d_model == n_channels so every layer is compute-balanced.
+# Parameter counts are approximate (exclude embedding table).
 CONFIGS = {
-    "tiny":  QLLMConfig(vocab_size=49152, d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),
-    "small": QLLMConfig(vocab_size=49152, d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=512),
-    "350M":  QLLMConfig(vocab_size=49152, d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),
-    "1.3B":  QLLMConfig(vocab_size=49152, d_model=2048, n_channels=2048, n_layers=24, max_seq_len=8192),
-    "3B":    QLLMConfig(vocab_size=49152, d_model=2560, n_channels=2560, n_layers=32, max_seq_len=8192),
+    # Development / validation
+    "tiny":  QLLMConfig(d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),   # ~3M
+    "small": QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=512),   # ~55M
+
+    # GPU training targets
+    "360M":  QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),  # ~360M
+    "1B":    QLLMConfig(d_model=1536, n_channels=1536, n_layers=24, max_seq_len=8192),  # ~1B
+    "3B":    QLLMConfig(d_model=2560, n_channels=2560, n_layers=32, max_seq_len=8192),  # ~3B
+    "7B":    QLLMConfig(d_model=4096, n_channels=4096, n_layers=32, max_seq_len=8192),  # ~7B
+    "13B":   QLLMConfig(d_model=5120, n_channels=5120, n_layers=40, max_seq_len=8192),  # ~13B
 }
 
 
