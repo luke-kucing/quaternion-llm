@@ -49,8 +49,10 @@ scripts/
 
 ## Status
 
-PyTorch reference implementations and math validation in place.
-Triton kernel implementation in progress (`kernels/scan_kernel.py`).
+- PyTorch reference implementations complete and validated (`make verify`, `make test`)
+- Training stack complete — TinyStories, SmolLM2 tokenizer, warmup+cosine LR, gradient accumulation
+- Dilution horizon diagnostic in `eval/retention.py` (`make eval-retention`)
+- Triton kernel not yet implemented (`kernels/scan_kernel.py`) — GPU required
 
 See [nano-quaternion-llm](https://github.com/luke-kucing/nano-quaternion-llm) for the
 educational single-file implementation.
