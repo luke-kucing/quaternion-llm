@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b train-3b train-7b fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -31,18 +31,26 @@ smoke:
 train-small:
 	uv run train/train.py --config tinystories-small
 
-# GPU training targets (run on Linux box)
+# TinyStories baseline
 train-360m:
 	uv run train/train.py --config tinystories
 
-train-1b:
-	uv run train/train.py --config 1B
+# A6000 (48GB) targets
+train-1b-a6000:
+	uv run train/train.py --config 1B-a6000
 
-train-3b:
-	uv run train/train.py --config 3B
+train-3b-a6000:
+	uv run train/train.py --config 3B-a6000
 
-train-7b:
-	uv run train/train.py --config 7B
+train-7b-a6000:
+	uv run train/train.py --config 7B-a6000
+
+# Thor dev kit (128GB unified) targets
+train-7b-thor:
+	uv run train/train.py --config 7B-thor
+
+train-13b-thor:
+	uv run train/train.py --config 13B-thor
 
 # Format
 fmt:

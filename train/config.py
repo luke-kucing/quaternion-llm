@@ -76,11 +76,11 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
         num_epochs=3,
     ),
 
-    # GPU training configs — tune batch_size to VRAM
-    "1B": TrainConfig(
+    # A6000 (48GB) — fits 3B comfortably, 7B tight
+    "1B-a6000": TrainConfig(
         model_size="1B",
-        seq_len=2048,
-        batch_size=4,
+        seq_len=4096,
+        batch_size=8,
         learning_rate=3e-4,
         warmup_steps=1000,
         num_epochs=1,
@@ -88,10 +88,10 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
         val_every=500,
         save_every=2000,
     ),
-    "3B": TrainConfig(
+    "3B-a6000": TrainConfig(
         model_size="3B",
-        seq_len=2048,
-        batch_size=2,
+        seq_len=4096,
+        batch_size=4,
         learning_rate=2e-4,
         warmup_steps=1000,
         num_epochs=1,
@@ -99,11 +99,35 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
         val_every=500,
         save_every=2000,
     ),
-    "7B": TrainConfig(
+    "7B-a6000": TrainConfig(
         model_size="7B",
         seq_len=2048,
-        batch_size=1,
+        batch_size=2,
         learning_rate=1e-4,
+        warmup_steps=2000,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+
+    # Thor dev kit (128GB unified) — can run larger models with longer context
+    "7B-thor": TrainConfig(
+        model_size="7B",
+        seq_len=8192,
+        batch_size=4,
+        learning_rate=1e-4,
+        warmup_steps=2000,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+    "13B-thor": TrainConfig(
+        model_size="13B",
+        seq_len=4096,
+        batch_size=2,
+        learning_rate=8e-5,
         warmup_steps=2000,
         num_epochs=1,
         log_every=50,
