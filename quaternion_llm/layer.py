@@ -55,9 +55,12 @@ class QLLMLayer(nn.Module):
         self._init_weights(n_layers)
 
     def _init_weights(self, n_layers: int):
-        nn.init.normal_(self.proj_rot.weight, std=0.02)
-        nn.init.normal_(self.proj_tok.weight, std=0.02)
-        # Scale output projection by depth to keep residual stream variance stable
+        # Orthogonal init for input projections: singular values = 1 at init,
+        # so gradient flow through the recurrence is stable from step 1 and
+        # all K channels start with diverse, non-redundant projections.
+        nn.init.orthogonal_(self.proj_rot.weight)
+        nn.init.orthogonal_(self.proj_tok.weight)
+        # Output projection: scaled normal to keep residual stream variance stable with depth
         nn.init.normal_(self.proj_out.weight, std=0.02 / math.sqrt(2 * n_layers))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
