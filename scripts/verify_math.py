@@ -147,7 +147,7 @@ def verify_noncommutative():
 
 
 if __name__ == "__main__":
-    print("Q-LLM Week 1 Math Validation")
+    print("Q-LLM Math Validation")
     print("=" * 60)
 
     verify_cayley()

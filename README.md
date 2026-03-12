@@ -43,7 +43,7 @@ eval/
   benchmarks.py
   retention.py      # dilution horizon diagnostics
 scripts/
-  verify_math.py    # week 1 validation: unit norm, gradients, associativity
+  verify_math.py    # validates unit norm, gradients, associativity
   benchmark_kernel.py
 ```
 

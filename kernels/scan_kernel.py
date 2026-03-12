@@ -1,7 +1,7 @@
 """
 Fused Triton kernel: Selective Quaternion Scan.
 
-TODO: implement after PyTorch reference passes verify_math.py.
+TODO: implement fused Triton selective quaternion scan.
 
 Target: within 2x throughput of Mamba's selective_scan_fn.
 If >5x slower, profile and optimize before proceeding.
