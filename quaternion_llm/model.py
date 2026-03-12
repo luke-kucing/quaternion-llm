@@ -55,7 +55,7 @@ class QLLM(nn.Module):
 
         self.embedding = nn.Embedding(config.vocab_size, config.d_model)
         self.layers = nn.ModuleList([
-            QLLMLayer(config.d_model, config.n_channels, config.n_layers)
+            QLLMLayer(config.d_model, config.n_channels)
             for _ in range(config.n_layers)
         ])
         self.norm = nn.LayerNorm(config.d_model)

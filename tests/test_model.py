@@ -20,7 +20,7 @@ TINY = QLLMConfig(
 
 
 def test_layer_output_shape():
-    layer = QLLMLayer(d_model=64, n_channels=16, n_layers=2)
+    layer = QLLMLayer(d_model=64, n_channels=16)
     x = torch.randn(2, 32, 64)
     out = layer(x)
     assert out.shape == (2, 32, 64)
@@ -28,7 +28,7 @@ def test_layer_output_shape():
 
 def test_layer_residual_connection():
     """Output should differ from input (not a passthrough) but be same shape."""
-    layer = QLLMLayer(d_model=64, n_channels=16, n_layers=2)
+    layer = QLLMLayer(d_model=64, n_channels=16)
     x = torch.randn(2, 32, 64)
     out = layer(x)
     assert out.shape == x.shape
@@ -37,7 +37,7 @@ def test_layer_residual_connection():
 
 def test_layer_gradient_flow():
     """Gradients must flow all the way back to input."""
-    layer = QLLMLayer(d_model=64, n_channels=16, n_layers=2)
+    layer = QLLMLayer(d_model=64, n_channels=16)
     x = torch.randn(2, 16, 64, requires_grad=True)
     out = layer(x)
     out.sum().backward()
@@ -48,7 +48,7 @@ def test_layer_gradient_flow():
 def test_layer_no_nan():
     """No NaNs in forward pass with random inputs."""
     torch.manual_seed(0)
-    layer = QLLMLayer(d_model=64, n_channels=16, n_layers=2)
+    layer = QLLMLayer(d_model=64, n_channels=16)
     x = torch.randn(2, 32, 64)
     out = layer(x)
     assert not torch.isnan(out).any()
