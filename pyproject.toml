@@ -5,10 +5,13 @@ description = "Scaling linear language models with SU(2) quaternion recurrence"
 requires-python = ">=3.11"
 dependencies = [
     "torch>=2.2.0",
-    "triton>=2.2.0",
 ]
 
 [project.optional-dependencies]
+# Triton is Linux-only — used for custom kernels on training hardware
+kernels = [
+    "triton>=2.2.0; sys_platform == 'linux'",
+]
 train = [
     "datasets>=2.18.0",
     "transformers>=4.39.0",

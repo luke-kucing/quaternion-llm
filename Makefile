@@ -1,12 +1,12 @@
 .PHONY: install verify test train-350m benchmark clean fmt
 
-# Install dependencies
+# Install dependencies (Mac-safe, no Triton)
 install:
-	uv sync --extra train
+	uv sync --extra train --extra dev
 
-# Install with CUDA support
-install-cuda:
-	uv sync --extra train --extra cuda
+# Install with Triton kernels (Linux only)
+install-kernels:
+	uv sync --extra train --extra kernels --extra dev
 
 # Verify core math: unit norm, gradient flow, scan associativity
 verify:
