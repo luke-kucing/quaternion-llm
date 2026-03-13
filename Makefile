@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-small-5070 train-360m-5070 train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -30,6 +30,13 @@ smoke:
 # Train small model on TinyStories (validates architecture learns)
 train-small:
 	uv run train/train.py --config tinystories-small
+
+# RTX 5070 (12GB, WSL2) targets
+train-small-5070:
+	uv run train/train.py --config small-5070
+
+train-360m-5070:
+	uv run train/train.py --config 360M-5070
 
 # TinyStories baseline
 train-360m:

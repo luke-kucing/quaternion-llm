@@ -4,13 +4,15 @@ version = "0.1.0"
 description = "Scaling linear language models with SU(2) quaternion recurrence"
 requires-python = ">=3.11"
 dependencies = [
-    "torch>=2.2.0",
+    # 2.6+ required for Blackwell (RTX 5070/5090) support
+    "torch>=2.6.0",
 ]
 
 [project.optional-dependencies]
-# Triton is Linux-only — used for custom kernels on training hardware
+# Triton is Linux/WSL2-only — used for custom kernels on training hardware
+# 3.2+ required for Blackwell SM_100 support
 kernels = [
-    "triton>=2.2.0; sys_platform == 'linux'",
+    "triton>=3.2.0; sys_platform == 'linux'",
 ]
 train = [
     "datasets>=2.18.0",

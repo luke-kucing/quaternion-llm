@@ -76,6 +76,30 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
         num_epochs=3,
     ),
 
+    # RTX 5070 (12GB VRAM, WSL2) — small and 360M only
+    "small-5070": TrainConfig(
+        model_size="small",
+        seq_len=512,
+        batch_size=16,
+        learning_rate=3e-4,
+        warmup_steps=200,
+        num_epochs=3,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+    "360M-5070": TrainConfig(
+        model_size="360M",
+        seq_len=2048,
+        batch_size=2,
+        learning_rate=2e-4,
+        warmup_steps=500,
+        num_epochs=1,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+
     # A6000 (48GB) — fits 3B comfortably, 7B tight
     "1B-a6000": TrainConfig(
         model_size="1B",
