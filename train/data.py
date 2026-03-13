@@ -47,7 +47,11 @@ def build_token_cache(
     tok = load_tokenizer(tokenizer_name)
     eos = tok.eos_token_id
 
-    ds = load_dataset(dataset_name, split=split, streaming=True)
+    # WikiText-103 requires a config name passed as second arg
+    if dataset_name == "wikitext":
+        ds = load_dataset(dataset_name, "wikitext-103-raw-v1", split=split, streaming=True)
+    else:
+        ds = load_dataset(dataset_name, split=split, streaming=True)
 
     all_tokens: list[int] = []
     n = 0

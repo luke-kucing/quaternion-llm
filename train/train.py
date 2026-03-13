@@ -105,7 +105,7 @@ def train(config_name: str, grad_accum: int = 1):
 
     model = QLLM(model_cfg).to(device)
 
-    val_split = "validation" if cfg.dataset == "roneneldan/TinyStories" else "test"
+    val_split = "validation" if cfg.dataset == "roneneldan/TinyStories" else "validation"
     val_max = max(cfg.max_samples // 10, 1000) if cfg.max_samples else 0
 
     train_loader = make_dataloader(

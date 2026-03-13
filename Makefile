@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-small-5070 train-360m-5070 train-1b-a6000 train-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-small-5070 train-360m-5070 train-wikitext-small-5070 train-wikitext-360m-5070 train-1b-a6000 train-3b-a6000 train-wikitext-1b-a6000 train-wikitext-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -37,6 +37,20 @@ train-small-5070:
 
 train-360m-5070:
 	uv run train/train.py --config 360M-5070
+
+# WikiText-103 targets (5070)
+train-wikitext-small-5070:
+	uv run train/train.py --config wikitext-small-5070
+
+train-wikitext-360m-5070:
+	uv run train/train.py --config wikitext-360m-5070
+
+# WikiText-103 targets (A6000)
+train-wikitext-1b-a6000:
+	uv run train/train.py --config wikitext-1b-a6000
+
+train-wikitext-3b-a6000:
+	uv run train/train.py --config wikitext-3b-a6000
 
 # TinyStories baseline
 train-360m:
