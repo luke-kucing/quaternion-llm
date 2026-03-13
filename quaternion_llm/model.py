@@ -28,7 +28,7 @@ class QLLMConfig:
 CONFIGS = {
     # Development / validation
     "tiny":  QLLMConfig(d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),   # ~3M
-    "small": QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=512),   # ~55M
+    "small": QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=4096),  # ~55M
 
     # GPU training targets
     "360M":  QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),  # ~360M
