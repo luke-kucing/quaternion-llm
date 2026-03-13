@@ -1,20 +1,19 @@
 """
 Retention diagnostic on a trained checkpoint.
 
-Measures how much of an early token's quaternion state signature survives
-as context grows — using the model's actual learned weights, not random ones.
+Same needle-in-a-haystack measurement as retention.py but using the model's
+actual learned projection weights rather than random quaternions.
 
 Method:
     1. Load a trained checkpoint
-    2. Feed real token sequences from the validation set
-    3. After each layer's scan, measure cosine similarity between the state
-       at each position t and the state at position 0 — i.e. how much of
-       the initial token's orientation survives
-    4. Compare against exponential SSM decay baselines
+    2. Project real token sequences through the model's learned proj_rot/proj_tok
+    3. Run layer 0's quaternion scan with a sentinel token injected at position 0
+    4. Measure ⟨state_t, s_sentinel⟩² vs the noise floor (random token at pos 0)
+    5. Compare SNR against exponential SSM decay baselines
 
 Usage:
-    uv run eval/retention_checkpoint.py --checkpoint checkpoints/wikitext-small-5070/step_0010000.pt
-    uv run eval/retention_checkpoint.py --checkpoint checkpoints/wikitext-small-5070/final.pt --seq_len 1024 --n_seqs 50
+    uv run eval/retention_checkpoint.py --checkpoint checkpoints/wikitext-small-5070/final.pt
+    uv run eval/retention_checkpoint.py --checkpoint checkpoints/wikitext-small-5070/step_0016000.pt --seq_len 1024 --n_seqs 50
 """
 
 import argparse
@@ -27,7 +26,7 @@ repo_root = os.path.dirname(os.path.dirname(__file__))
 sys.path.insert(0, repo_root)
 sys.path.insert(0, os.path.join(repo_root, "train"))
 
-from quaternion_llm.model import QLLM, QLLMConfig
+from quaternion_llm.model import QLLM
 from quaternion_llm.primitives import cayley_transform, normalize_quat
 from quaternion_llm.scan import quaternion_scan_parallel
 
@@ -42,43 +41,56 @@ def load_checkpoint(path: str, device: torch.device):
 
 
 @torch.no_grad()
-def measure_retention_from_model(
+def measure_sentinel_retention(
     model: QLLM,
     token_ids: torch.Tensor,   # (n_seqs, seq_len)
     device: torch.device,
-) -> torch.Tensor:
+) -> tuple[torch.Tensor, torch.Tensor]:
     """
-    For each sequence, run the first layer's quaternion scan and measure
-    how much the state at position t retains alignment with position 0.
+    Returns (signal, noise) each of shape (seq_len,).
 
-    Returns retention curve averaged over sequences and channels: (seq_len,)
+    signal[t] = mean ⟨state_t, s_sentinel⟩² with sentinel at position 0
+    noise[t]  = mean ⟨state_t, s_random⟩²   with random token at position 0
+
+    Uses the model's learned proj_rot / proj_tok weights.
     """
     n_seqs, seq_len = token_ids.shape
     layer = model.layers[0]
     K = layer.K
 
-    retention = torch.zeros(seq_len, device=device)
+    signal = torch.zeros(seq_len, device=device)
+    noise  = torch.zeros(seq_len, device=device)
 
     for i in range(n_seqs):
         x = model.embedding(token_ids[i].unsqueeze(0).to(device))  # (1, T, D)
         h = layer.pre_norm(x)
 
         theta = layer.proj_rot(h).view(1, seq_len, K, 3)
-        v = layer.proj_tok(h).view(1, seq_len, K, 4)
+        v     = layer.proj_tok(h).view(1, seq_len, K, 4)
 
-        R = cayley_transform(theta)
-        q = normalize_quat(v)
+        R = cayley_transform(theta)           # (1, T, K, 4) — shared rotations
+        q = normalize_quat(v)                 # (1, T, K, 4) — token quaternions
 
-        s0 = normalize_quat(layer.s0).expand(1, -1, -1)  # (1, K, 4)
-        states = quaternion_scan_parallel(R, q, s0)       # (1, T, K, 4)
+        # Sentinel: the projected quaternion of the actual token at position 0
+        s_sentinel = q[:, 0:1, :, :]         # (1, 1, K, 4)
 
-        # Cosine similarity between state at each t and state at t=0
-        # Both are unit quaternions, so dot product = cosine similarity
-        s_init = states[:, 0:1, :, :]              # (1, 1, K, 4)
-        cos_sim = (states * s_init).sum(dim=-1).abs()  # (1, T, K)
-        retention += cos_sim.mean(dim=(0, 2))      # average over batch, K
+        # Signal run: sentinel at position 0 (already the case — no change)
+        s0 = normalize_quat(layer.s0).expand(1, -1, -1)
+        states_signal = quaternion_scan_parallel(R, q, s0)  # (1, T, K, 4)
 
-    return retention / n_seqs
+        # Noise run: replace position 0 with a different random token quaternion
+        q_noise = q.clone()
+        q_noise[:, 0] = normalize_quat(torch.randn_like(q[:, 0]))
+        states_noise = quaternion_scan_parallel(R, q_noise, s0)
+
+        # ⟨state_t, s_sentinel⟩² — how much sentinel orientation is in the state
+        sig = (states_signal * s_sentinel).sum(dim=-1).square()  # (1, T, K)
+        noi = (states_noise  * s_sentinel).sum(dim=-1).square()  # (1, T, K)
+
+        signal += sig.mean(dim=(0, 2))
+        noise  += noi.mean(dim=(0, 2))
+
+    return signal / n_seqs, noise / n_seqs
 
 
 def measure_ssm_retention(seq_len: int, decay: float) -> torch.Tensor:
@@ -86,10 +98,10 @@ def measure_ssm_retention(seq_len: int, decay: float) -> torch.Tensor:
     return decay ** t
 
 
-def dilution_horizon(retention: torch.Tensor, threshold: float = 0.5) -> int:
-    below = (retention < threshold).nonzero()
+def dilution_horizon(snr: torch.Tensor, threshold: float = 0.1) -> int:
+    below = (snr < threshold).nonzero()
     if len(below) == 0:
-        return len(retention)
+        return len(snr)
     return below[0].item()
 
 
@@ -107,43 +119,38 @@ def run(checkpoint: str, seq_len: int, n_seqs: int):
     print(f"  Seq len:    {seq_len}")
     print(f"  Sequences:  {n_seqs}")
 
-    # Generate random token sequences (representative, no dataset dependency)
     torch.manual_seed(42)
     token_ids = torch.randint(0, model_cfg.vocab_size, (n_seqs, seq_len))
 
-    print("\n  Computing retention curve from layer 0 scan...")
-    qllm = measure_retention_from_model(model, token_ids, device).cpu()
+    print("\n  Computing sentinel retention curve from layer 0 scan...")
+    signal, noise = measure_sentinel_retention(model, token_ids, device)
+    signal, noise = signal.cpu(), noise.cpu()
+    snr = signal - noise
 
     ssm_slow = measure_ssm_retention(seq_len, decay=0.999)
     ssm_mid  = measure_ssm_retention(seq_len, decay=0.99)
     ssm_fast = measure_ssm_retention(seq_len, decay=0.9)
 
-    print("\n  Retention at key horizons:")
-    print(f"  {'t':>8}  {'Q-LLM':>10}  {'SSM 0.999':>10}  {'SSM 0.99':>10}  {'SSM 0.9':>10}")
-    print("  " + "-" * 54)
+    print("\n  Sentinel signal (above noise floor) vs SSM decay:")
+    print(f"  {'t':>8}  {'signal':>8}  {'noise':>8}  {'SNR':>8}  {'SSM.999':>8}  {'SSM.99':>8}  {'SSM.9':>8}")
+    print("  " + "-" * 66)
 
-    horizons = [1, 10, 50, 100, 256, 512, 1024, seq_len - 1]
-    for t in horizons:
+    for t in [0, 1, 10, 50, 100, 256, 512, min(1023, seq_len - 1)]:
         if t >= seq_len:
             continue
         print(
-            f"  {t:>8}  {qllm[t].item():>10.4f}"
-            f"  {ssm_slow[t].item():>10.4f}"
-            f"  {ssm_mid[t].item():>10.4f}"
-            f"  {ssm_fast[t].item():>10.4f}"
+            f"  {t:>8}  {signal[t].item():>8.4f}  {noise[t].item():>8.4f}  {snr[t].item():>8.4f}"
+            f"  {ssm_slow[t].item():>8.4f}  {ssm_mid[t].item():>8.4f}  {ssm_fast[t].item():>8.4f}"
         )
 
-    print("\n  Dilution horizons (retention drops below 0.5):")
-    print(f"  Q-LLM:     {dilution_horizon(qllm, 0.5):>6} tokens")
-    print(f"  SSM 0.999: {dilution_horizon(ssm_slow, 0.5):>6} tokens")
-    print(f"  SSM 0.99:  {dilution_horizon(ssm_mid, 0.5):>6} tokens")
-    print(f"  SSM 0.9:   {dilution_horizon(ssm_fast, 0.5):>6} tokens")
+    print("\n  Dilution horizons (SNR drops below 0.1):")
+    print(f"  Q-LLM:     {dilution_horizon(snr, 0.1):>6} tokens")
+    print(f"  SSM 0.999: {dilution_horizon(ssm_slow, 0.1):>6} tokens")
+    print(f"  SSM 0.99:  {dilution_horizon(ssm_mid, 0.1):>6} tokens")
+    print(f"  SSM 0.9:   {dilution_horizon(ssm_fast, 0.1):>6} tokens")
 
-    print(f"\n  Final retention at t={seq_len - 1}:")
-    print(f"  Q-LLM:     {qllm[-1].item():.6f}")
-    print(f"  SSM 0.999: {ssm_slow[-1].item():.6f}")
-    print(f"  SSM 0.99:  {ssm_mid[-1].item():.6f}")
-    print(f"  SSM 0.9:   {ssm_fast[-1].item():.6f}")
+    print(f"\n  SNR at t={seq_len - 1}: {snr[-1].item():.6f}")
+    print(f"  (positive = sentinel still recoverable above noise floor)")
 
 
 if __name__ == "__main__":
