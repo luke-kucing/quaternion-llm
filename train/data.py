@@ -57,6 +57,8 @@ def build_token_cache(
     n = 0
     for example in ds:
         text = example.get("text", example.get("story", ""))
+        if not text.strip():
+            continue
         ids = tok.encode(text, add_special_tokens=False)
         all_tokens.extend(ids)
         all_tokens.append(eos)
@@ -64,7 +66,7 @@ def build_token_cache(
         if max_samples and n >= max_samples:
             break
         if n % 10_000 == 0:
-            print(f"  {n:,} stories, {len(all_tokens):,} tokens...")
+            print(f"  {n:,} documents, {len(all_tokens):,} tokens...")
 
     tokens = torch.tensor(all_tokens, dtype=torch.int32)
     torch.save(tokens, cache)
