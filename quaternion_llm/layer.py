@@ -2,11 +2,12 @@
 Q-LLM layer: selective quaternion recurrence + magnitude gating.
 """
 
+import math
 import torch
 import torch.nn as nn
 
 from .primitives import cayley_transform, normalize_quat
-from .scan import quaternion_scan_sequential, quaternion_scan_parallel, magnitude_scan
+from .scan import quaternion_scan_parallel, magnitude_scan
 
 
 class QLLMLayer(nn.Module):
@@ -16,24 +17,23 @@ class QLLMLayer(nn.Module):
     Input:  (batch, seq_len, D) real-valued token embeddings
     Output: (batch, seq_len, D) real-valued updated embeddings
 
-    Two parallel paths:
-      Orientation (S^3): purely multiplicative quaternion scan, no decay
-      Magnitude   (R+):  gated scalar recurrence, normal decay
+    Architecture:
+      Pre-norm -> quaternion scan -> D skip -> scaled residual add
 
-    Forward pass ops: GEMMs, Cayley (11 muls + 1 div), rsqrt, Hamilton products.
-    No sin, cos, or exp.
+    Three gradient highways prevent vanishing at depth:
+      1. D skip: direct x -> y path bypassing the scan entirely
+      2. layer_scale (init 0.1): keeps each layer's contribution small so
+         gradients can reach early layers without exploding
+      3. Pre-norm: normalizes before the recurrent block, not after
     """
 
     def __init__(self, d_model: int, n_channels: int, n_layers: int = 1):
-        """
-        Args:
-            d_model:    model dimension D
-            n_channels: number of independent quaternion channels K
-            n_layers:   total layers in model (for output projection scaling)
-        """
         super().__init__()
         self.d_model = d_model
         self.K = n_channels
+
+        # Pre-norm applied before the recurrent block
+        self.pre_norm = nn.LayerNorm(d_model)
 
         # Input projections
         self.proj_rot = nn.Linear(d_model, n_channels * 3, bias=False)
@@ -49,30 +49,35 @@ class QLLMLayer(nn.Module):
 
         # Output projection
         self.proj_out = nn.Linear(n_channels * 4, d_model, bias=False)
-        self.norm = nn.LayerNorm(d_model)
+
+        # D skip: direct x -> y bypass, init near zero so scan dominates early
+        self.D_skip = nn.Linear(d_model, d_model, bias=False)
+
+        # Per-layer scale on residual output, init 0.1 so each layer starts
+        # as a small perturbation — gradients reach all layers from the start
+        self.layer_scale = nn.Parameter(torch.ones(d_model) * 0.1)
 
         self._init_weights(n_layers)
 
     def _init_weights(self, n_layers: int):
-        import math
-        # Orthogonal init on input projections: unit singular values, stable
-        # gradient flow through the recurrence, maximum channel diversity.
         nn.init.orthogonal_(self.proj_rot.weight)
         nn.init.orthogonal_(self.proj_tok.weight)
-        # Output projection scaled by 1/sqrt(n_layers): each layer contributes
-        # equally to the residual stream without blowing up variance at depth.
-        # Orthogonal gives the right direction diversity; scaling controls magnitude.
         with torch.no_grad():
             nn.init.orthogonal_(self.proj_out.weight)
             self.proj_out.weight.mul_(1.0 / math.sqrt(n_layers))
+        # D skip starts near zero — scan does the work early in training
+        nn.init.normal_(self.D_skip.weight, std=0.01)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, D = x.shape
         K = self.K
 
+        # Pre-norm before the recurrent block
+        h = self.pre_norm(x)
+
         # Project to rotation params and token quaternion params
-        theta = self.proj_rot(x).view(B, T, K, 3)
-        v = self.proj_tok(x).view(B, T, K, 4)
+        theta = self.proj_rot(h).view(B, T, K, 3)
+        v = self.proj_tok(h).view(B, T, K, 4)
 
         # Cayley transform -> unit rotation quaternions (no trig)
         R = cayley_transform(theta)
@@ -80,22 +85,24 @@ class QLLMLayer(nn.Module):
         # Normalize -> unit token quaternions (rsqrt)
         q = normalize_quat(v)
 
-        # Quaternion recurrence scan: s_t = R_t * s_{t-1} * q_t
-        # ||s_t|| = 1 for all t. Cannot decay.
-        # Parallel scan at train time: O(log T) depth vs O(T) sequential.
+        # Quaternion recurrence: s_t = R_t * s_{t-1} * q_t, ||s_t|| = 1
         s0 = normalize_quat(self.s0).expand(B, -1, -1)
         states = quaternion_scan_parallel(R, q, s0)
 
-        # Phase coherence: how aligned is each token with the previous state?
-        # Computed before the state update — measures "surprise"
+        # Phase coherence: alignment of token with previous state
         s_prev = torch.cat([s0.unsqueeze(1), states[:, :-1]], dim=1)
         coherence = (s_prev * q).sum(dim=-1).square()  # (B, T, K) in [0, 1]
 
-        # Magnitude recurrence (this CAN decay — by design)
+        # Magnitude recurrence (can decay — by design)
         magnitudes = magnitude_scan(coherence, self.alpha, self.beta)
 
         # Gate orientations by magnitude and project back to R^D
-        gated = states * magnitudes.unsqueeze(-1)
-        out = self.proj_out(gated.reshape(B, T, K * 4))
+        scan_out = self.proj_out(
+            (states * magnitudes.unsqueeze(-1)).reshape(B, T, K * 4)
+        )
 
-        return self.norm(out + x)
+        # D skip: direct input bypass, gradient highway through the layer
+        y = scan_out + self.D_skip(h)
+
+        # Scaled residual: small init keeps layer contributions balanced at depth
+        return x + self.layer_scale * y
