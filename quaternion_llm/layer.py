@@ -24,11 +24,12 @@ class QLLMLayer(nn.Module):
     No sin, cos, or exp.
     """
 
-    def __init__(self, d_model: int, n_channels: int):
+    def __init__(self, d_model: int, n_channels: int, n_layers: int = 1):
         """
         Args:
             d_model:    model dimension D
             n_channels: number of independent quaternion channels K
+            n_layers:   total layers in model (for output projection scaling)
         """
         super().__init__()
         self.d_model = d_model
@@ -50,15 +51,20 @@ class QLLMLayer(nn.Module):
         self.proj_out = nn.Linear(n_channels * 4, d_model, bias=False)
         self.norm = nn.LayerNorm(d_model)
 
-        self._init_weights()
+        self._init_weights(n_layers)
 
-    def _init_weights(self):
-        # Orthogonal init: singular values = 1 at init, stable gradient flow,
-        # maximum channel diversity. LayerNorm after the residual add handles
-        # variance control, so no depth-scaling needed on proj_out.
+    def _init_weights(self, n_layers: int):
+        import math
+        # Orthogonal init on input projections: unit singular values, stable
+        # gradient flow through the recurrence, maximum channel diversity.
         nn.init.orthogonal_(self.proj_rot.weight)
         nn.init.orthogonal_(self.proj_tok.weight)
-        nn.init.orthogonal_(self.proj_out.weight)
+        # Output projection scaled by 1/sqrt(n_layers): each layer contributes
+        # equally to the residual stream without blowing up variance at depth.
+        # Orthogonal gives the right direction diversity; scaling controls magnitude.
+        with torch.no_grad():
+            nn.init.orthogonal_(self.proj_out.weight)
+            self.proj_out.weight.mul_(1.0 / math.sqrt(n_layers))
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         B, T, D = x.shape
