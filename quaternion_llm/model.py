@@ -1,8 +1,13 @@
 """
-Full Q-LLM model and configs.
+Q-LLM models and configs.
+
+Three model variants:
+    QLLM        — pure quaternion recurrence (baseline)
+    QLLMHybrid  — quaternion recurrence + causal attention every N layers
+    QLMMQAM     — quaternion recurrence + quaternion associative memory
 """
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Optional
 
 import torch
@@ -10,6 +15,8 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 from .layer import QLLMLayer
+from .attention import CausalSelfAttention
+from .qam import QAMLayer
 
 
 @dataclass
@@ -20,33 +27,82 @@ class QLLMConfig:
     n_channels: int = 1024   # K: quaternion channels per layer
     n_layers: int = 24
     max_seq_len: int = 8192
+    # Hybrid: attention every this many layers (0 = pure recurrence)
+    attn_every: int = 0
+    # Attention heads (used when attn_every > 0)
+    n_heads: int = 8
+    # QAM: number of memory slots per layer (0 = no QAM)
+    n_slots: int = 0
 
 
 # Matched parameter budgets for scaling experiments.
 # d_model == n_channels so every layer is compute-balanced.
-# Parameter counts are approximate (exclude embedding table).
 CONFIGS = {
     # Development / validation
-    "tiny":  QLLMConfig(d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),   # ~3M
-    "small": QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=4096),  # ~55M
+    "tiny":  QLLMConfig(d_model=64,   n_channels=16,   n_layers=2,  max_seq_len=512),
+    "small": QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=4096),
 
-    # GPU training targets
-    "360M":  QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),  # ~360M
-    "1B":    QLLMConfig(d_model=1536, n_channels=1536, n_layers=24, max_seq_len=8192),  # ~1B
-    "3B":    QLLMConfig(d_model=2560, n_channels=2560, n_layers=32, max_seq_len=8192),  # ~3B
-    "7B":    QLLMConfig(d_model=4096, n_channels=4096, n_layers=32, max_seq_len=8192),  # ~7B
-    "13B":   QLLMConfig(d_model=5120, n_channels=5120, n_layers=40, max_seq_len=8192),  # ~13B
+    # Hybrid variants (attention every 4th layer)
+    "small-hybrid":  QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=4096, attn_every=4, n_heads=8),
+    "360M-hybrid":   QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192, attn_every=4, n_heads=16),
+
+    # QAM variants (64 memory slots on each layer)
+    "small-qam":  QLLMConfig(d_model=512,  n_channels=128,  n_layers=8,  max_seq_len=4096, n_slots=64),
+    "360M-qam":   QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192, n_slots=64),
+
+    # GPU training targets (pure recurrence)
+    "360M":  QLLMConfig(d_model=1024, n_channels=1024, n_layers=24, max_seq_len=8192),
+    "1B":    QLLMConfig(d_model=1536, n_channels=1536, n_layers=24, max_seq_len=8192),
+    "3B":    QLLMConfig(d_model=2560, n_channels=2560, n_layers=32, max_seq_len=8192),
+    "7B":    QLLMConfig(d_model=4096, n_channels=4096, n_layers=32, max_seq_len=8192),
+    "13B":   QLLMConfig(d_model=5120, n_channels=5120, n_layers=40, max_seq_len=8192),
 }
+
+
+def _build_layers(config: QLLMConfig) -> nn.ModuleList:
+    """
+    Build the layer stack for any model variant.
+
+    - attn_every > 0: replace every Nth layer with CausalSelfAttention
+    - n_slots > 0: attach a QAMLayer to each QLLMLayer
+    - both can be combined (hybrid + QAM on the recurrent layers)
+    """
+    layers = []
+    for i in range(config.n_layers):
+        if config.attn_every > 0 and (i + 1) % config.attn_every == 0:
+            layers.append(CausalSelfAttention(
+                d_model=config.d_model,
+                n_heads=config.n_heads,
+                n_layers=config.n_layers,
+            ))
+        else:
+            qam = None
+            if config.n_slots > 0:
+                qam = QAMLayer(
+                    d_model=config.d_model,
+                    K=config.n_channels,
+                    n_slots=config.n_slots,
+                )
+            layers.append(QLLMLayer(
+                config.d_model,
+                config.n_channels,
+                config.n_layers,
+                qam=qam,
+            ))
+    return nn.ModuleList(layers)
 
 
 class QLLM(nn.Module):
     """
     Q-LLM: quaternion recurrence language model.
 
-    Token Embedding -> [QLLMLayer x N] -> LayerNorm -> Vocab Head
+    Handles all three variants depending on config:
+      - Pure recurrence (attn_every=0, n_slots=0)
+      - Hybrid with attention (attn_every > 0)
+      - With QAM memory (n_slots > 0)
+      - Hybrid + QAM (both set)
 
-    Embedding and head are standard — identical to any LM.
-    The quaternion math is internal to each QLLMLayer.
+    Token Embedding -> [layers] -> LayerNorm -> Vocab Head
     """
 
     def __init__(self, config: QLLMConfig):
@@ -54,10 +110,7 @@ class QLLM(nn.Module):
         self.config = config
 
         self.embedding = nn.Embedding(config.vocab_size, config.d_model)
-        self.layers = nn.ModuleList([
-            QLLMLayer(config.d_model, config.n_channels, config.n_layers)
-            for _ in range(config.n_layers)
-        ])
+        self.layers = _build_layers(config)
         self.norm = nn.LayerNorm(config.d_model)
         self.head = nn.Linear(config.d_model, config.vocab_size, bias=False)
 

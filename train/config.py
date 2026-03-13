@@ -76,6 +76,32 @@ TRAIN_CONFIGS: dict[str, TrainConfig] = {
         num_epochs=3,
     ),
 
+    # Hybrid and QAM variants on WikiText-103 (5070)
+    "wikitext-small-hybrid-5070": TrainConfig(
+        model_size="small-hybrid",
+        dataset="wikitext",
+        seq_len=1024,
+        batch_size=8,
+        learning_rate=3e-4,
+        warmup_steps=200,
+        num_epochs=3,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+    "wikitext-small-qam-5070": TrainConfig(
+        model_size="small-qam",
+        dataset="wikitext",
+        seq_len=1024,
+        batch_size=8,
+        learning_rate=3e-4,
+        warmup_steps=200,
+        num_epochs=3,
+        log_every=50,
+        val_every=500,
+        save_every=2000,
+    ),
+
     # WikiText-103 configs — longer sequences, richer text
     "wikitext-small-5070": TrainConfig(
         model_size="small",

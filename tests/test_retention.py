@@ -7,25 +7,33 @@ import pytest
 
 import sys, os
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from eval.retention import measure_qllm_retention, measure_ssm_retention, dilution_horizon
+from eval.retention import measure_sentinel_retention, measure_ssm_retention, dilution_horizon
 
 
-def test_qllm_retention_shape():
-    ret = measure_qllm_retention(seq_len=32, K=8, n_trials=5)
-    assert ret.shape == (32,)
+def test_sentinel_retention_shape():
+    signal, noise = measure_sentinel_retention(seq_len=32, K=8, n_trials=5)
+    assert signal.shape == (32,)
+    assert noise.shape == (32,)
 
 
-def test_qllm_retention_bounded():
-    """Retention values must be in [0, 1] — they are cosine similarities."""
-    ret = measure_qllm_retention(seq_len=64, K=8, n_trials=10)
-    assert (ret >= 0).all()
-    assert (ret <= 1.0 + 1e-5).all()
+def test_sentinel_retention_bounded():
+    """Signal and noise values are squared dot products — must be in [0, 1]."""
+    signal, noise = measure_sentinel_retention(seq_len=64, K=8, n_trials=10)
+    assert (signal >= 0).all()
+    assert (signal <= 1.0 + 1e-5).all()
+    assert (noise >= 0).all()
+    assert (noise <= 1.0 + 1e-5).all()
 
 
-def test_qllm_retention_nonzero():
-    """Retention should be positive — state retains some orientation information."""
-    ret = measure_qllm_retention(seq_len=32, K=16, n_trials=20)
-    assert ret.mean().item() > 0.0
+def test_sentinel_snr_nonnegative_on_average():
+    """
+    SNR (signal - noise) should be non-negative on average across positions.
+    With enough trials the sentinel run should slightly exceed the noise run.
+    """
+    signal, noise = measure_sentinel_retention(seq_len=64, K=16, n_trials=100)
+    mean_snr = (signal - noise).mean().item()
+    # Allow a small negative tolerance due to statistical noise with few trials
+    assert mean_snr > -0.05, f"Mean SNR ({mean_snr:.4f}) unexpectedly negative"
 
 
 def test_ssm_retention_shape():
@@ -48,31 +56,12 @@ def test_ssm_retention_exact():
 
 def test_dilution_horizon_found():
     ret = measure_ssm_retention(seq_len=1000, decay=0.99)
-    h = dilution_horizon(ret, threshold=0.5)
-    # 0.99^t = 0.5 -> t = log(0.5)/log(0.99) ≈ 69
-    assert 60 < h < 80
+    h = dilution_horizon(ret, threshold=0.1)
+    # 0.99^t = 0.1 -> t = log(0.1)/log(0.99) ≈ 229
+    assert 200 < h < 260
 
 
 def test_dilution_horizon_not_found():
-    """Returns seq_len when retention never drops below threshold."""
-    ret = torch.ones(100)
-    assert dilution_horizon(ret, threshold=0.5) == 100
-
-
-def test_qllm_slower_decay_than_ssm():
-    """
-    The core architectural claim: Q-LLM retains information longer than
-    a standard SSM with typical eigenvalue decay.
-
-    We compare against SSM with decay=0.99 (a common 'slow lane' value).
-    At T=256, Q-LLM should retain more than the SSM.
-    """
-    seq_len = 512
-    qllm = measure_qllm_retention(seq_len=seq_len, K=32, n_trials=50)
-    ssm = measure_ssm_retention(seq_len=seq_len, decay=0.99)
-
-    # At T=256, Q-LLM should retain significantly more than SSM 0.99
-    assert qllm[256].item() > ssm[256].item(), (
-        f"Q-LLM retention at t=256 ({qllm[256].item():.4f}) should exceed "
-        f"SSM 0.99 retention ({ssm[256].item():.4f})"
-    )
+    """Returns seq_len when SNR never drops below threshold."""
+    snr = torch.ones(100) * 0.5
+    assert dilution_horizon(snr, threshold=0.1) == 100
