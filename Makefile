@@ -1,4 +1,4 @@
-.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-small-5070 train-360m-5070 train-wikitext-small-5070 train-wikitext-360m-5070 train-1b-a6000 train-3b-a6000 train-wikitext-1b-a6000 train-wikitext-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention fmt clean
+.PHONY: install install-kernels verify test benchmark ci smoke train-small train-360m train-small-5070 train-360m-5070 train-wikitext-small-5070 train-wikitext-360m-5070 train-1b-a6000 train-3b-a6000 train-wikitext-1b-a6000 train-wikitext-3b-a6000 train-7b-a6000 train-7b-thor train-13b-thor eval-retention eval-retention-ckpt fmt clean
 
 # Install dependencies (Mac-safe, no Triton)
 install:
@@ -76,6 +76,11 @@ train-13b-thor:
 # Dilution horizon diagnostic — runs on CPU, no checkpoint needed
 eval-retention:
 	uv run eval/retention.py
+
+# Retention diagnostic on a trained checkpoint
+# Usage: make eval-retention-ckpt CKPT=checkpoints/wikitext-small-5070/final.pt
+eval-retention-ckpt:
+	uv run eval/retention_checkpoint.py --checkpoint $(CKPT)
 
 # Format
 fmt:
