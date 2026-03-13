@@ -23,7 +23,9 @@ import sys
 
 import torch
 
-sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
+repo_root = os.path.dirname(os.path.dirname(__file__))
+sys.path.insert(0, repo_root)
+sys.path.insert(0, os.path.join(repo_root, "train"))
 
 from quaternion_llm.model import QLLM, QLLMConfig
 from quaternion_llm.primitives import cayley_transform, normalize_quat
