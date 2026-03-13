@@ -41,6 +41,48 @@ def load_checkpoint(path: str, device: torch.device):
 
 
 @torch.no_grad()
+def measure_rotation_magnitudes(
+    model: QLLM,
+    token_ids: torch.Tensor,   # (n_seqs, seq_len)
+    device: torch.device,
+) -> dict:
+    """
+    Measures how large the learned rotations actually are.
+
+    For each rotation quaternion R = (w, x, y, z), the rotation angle is
+    2 * arccos(|w|). A near-identity rotation has w ≈ 1, angle ≈ 0.
+    A maximal rotation has w ≈ 0, angle ≈ π.
+
+    Returns stats across all sequences, positions, and channels.
+    """
+    n_seqs, seq_len = token_ids.shape
+    layer = model.layers[0]
+    K = layer.K
+
+    all_angles = []
+
+    for i in range(n_seqs):
+        x = model.embedding(token_ids[i].unsqueeze(0).to(device))
+        h = layer.pre_norm(x)
+        theta = layer.proj_rot(h).view(1, seq_len, K, 3)
+        R = cayley_transform(theta)  # (1, T, K, 4)
+
+        # w component = R[..., 0], rotation angle = 2 * arccos(|w|)
+        w = R[..., 0].abs().clamp(max=1.0)
+        angles = 2 * torch.acos(w)  # in radians, (1, T, K)
+        all_angles.append(angles.reshape(-1).cpu())
+
+    angles = torch.cat(all_angles)
+    return {
+        "mean_deg":   angles.mean().item() * 180 / 3.14159,
+        "median_deg": angles.median().item() * 180 / 3.14159,
+        "p95_deg":    angles.quantile(0.95).item() * 180 / 3.14159,
+        "max_deg":    angles.max().item() * 180 / 3.14159,
+        "near_identity_frac": (angles < 0.1).float().mean().item(),  # < ~6 degrees
+    }
+
+
+@torch.no_grad()
 def measure_sentinel_retention(
     model: QLLM,
     token_ids: torch.Tensor,   # (n_seqs, seq_len)
@@ -121,6 +163,19 @@ def run(checkpoint: str, seq_len: int, n_seqs: int):
 
     torch.manual_seed(42)
     token_ids = torch.randint(0, model_cfg.vocab_size, (n_seqs, seq_len))
+
+    print("\n  Measuring rotation magnitudes from layer 0...")
+    rot = measure_rotation_magnitudes(model, token_ids, device)
+    print(f"  Mean rotation:      {rot['mean_deg']:.2f} deg")
+    print(f"  Median rotation:    {rot['median_deg']:.2f} deg")
+    print(f"  95th pct rotation:  {rot['p95_deg']:.2f} deg")
+    print(f"  Max rotation:       {rot['max_deg']:.2f} deg")
+    print(f"  Near-identity (<6°):{rot['near_identity_frac']*100:.1f}% of rotations")
+    print()
+    print("  Interpretation:")
+    print("  - Near 0°: rotations are tiny, scan barely moves the state")
+    print("  - Near 90°: rotations are aggressive, state is scrambled quickly")
+    print("  - Near 180°: maximal rotation, state fully flipped each step")
 
     print("\n  Computing sentinel retention curve from layer 0 scan...")
     signal, noise = measure_sentinel_retention(model, token_ids, device)
