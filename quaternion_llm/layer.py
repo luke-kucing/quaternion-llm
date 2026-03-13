@@ -6,7 +6,7 @@ import torch
 import torch.nn as nn
 
 from .primitives import cayley_transform, normalize_quat
-from .scan import quaternion_scan_sequential, magnitude_scan
+from .scan import quaternion_scan_sequential, quaternion_scan_parallel, magnitude_scan
 
 
 class QLLMLayer(nn.Module):
@@ -76,8 +76,9 @@ class QLLMLayer(nn.Module):
 
         # Quaternion recurrence scan: s_t = R_t * s_{t-1} * q_t
         # ||s_t|| = 1 for all t. Cannot decay.
+        # Parallel scan at train time: O(log T) depth vs O(T) sequential.
         s0 = normalize_quat(self.s0).expand(B, -1, -1)
-        states = quaternion_scan_sequential(R, q, s0)
+        states = quaternion_scan_parallel(R, q, s0)
 
         # Phase coherence: how aligned is each token with the previous state?
         # Computed before the state update — measures "surprise"

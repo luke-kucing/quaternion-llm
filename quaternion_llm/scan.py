@@ -113,6 +113,10 @@ def magnitude_scan(
 
     m_t = sigmoid(alpha) * m_{t-1} + sigmoid(beta) * c_t
 
+    This is a linear recurrence with constant coefficients — parallel scan
+    via the associative operator: (a, b) ∘ (a', b') = (a*a', a*b' + b)
+    where a=decay (constant) and b=gate*coherence (input term).
+
     This CAN decay — by design. Magnitude tracks salience (how confident).
     Orientation (on S^3) tracks semantics (what is known) and cannot decay.
 
@@ -124,14 +128,27 @@ def magnitude_scan(
         magnitudes: (batch, seq_len, K)
     """
     B, T, K = coherence.shape
-    decay = torch.sigmoid(alpha)
-    gate = torch.sigmoid(beta)
+    decay = torch.sigmoid(alpha)  # (K,)
+    gate = torch.sigmoid(beta)    # (K,)
 
-    magnitudes = []
-    m = torch.zeros(B, K, device=coherence.device, dtype=coherence.dtype)
+    # Build per-position (a, b) pairs: m_t = a_t * m_{t-1} + b_t
+    # a is constant (decay), b is the input contribution
+    a = decay.expand(B, T, K)                      # (B, T, K)
+    b = gate * coherence                            # (B, T, K)
 
-    for t in range(T):
-        m = decay * m + gate * coherence[:, t]
-        magnitudes.append(m)
+    # Blelloch parallel scan on (a, b) tuples
+    # Composition: (a2, b2) ∘ (a1, b1) = (a2*a1, a2*b1 + b2)
+    stride = 1
+    while stride < T:
+        i = torch.arange(stride, T, device=coherence.device)
+        j = i - stride
+        a_new = a.clone()
+        b_new = b.clone()
+        a_new[:, i] = a[:, i] * a[:, j]
+        b_new[:, i] = a[:, i] * b[:, j] + b[:, i]
+        a = a_new
+        b = b_new
+        stride *= 2
 
-    return torch.stack(magnitudes, dim=1)
+    # b now holds the full prefix output (m_0 = 0, so no s0 term needed)
+    return b

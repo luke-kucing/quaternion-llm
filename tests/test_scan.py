@@ -98,3 +98,30 @@ def test_magnitude_scan_bounded():
     beta = torch.randn(K)
     mags = magnitude_scan(coherence, alpha, beta)
     assert (mags >= 0).all()
+
+
+def test_magnitude_scan_matches_sequential():
+    """Parallel magnitude scan must match the sequential recurrence."""
+    import torch.nn.functional as F
+
+    torch.manual_seed(5)
+    B, T, K = 2, 64, 8
+    coherence = torch.rand(B, T, K)
+    alpha = torch.randn(K)
+    beta = torch.randn(K)
+
+    # Reference: sequential loop
+    decay = F.sigmoid(alpha)
+    gate = F.sigmoid(beta)
+    m = torch.zeros(B, K)
+    ref = []
+    for t in range(T):
+        m = decay * m + gate * coherence[:, t]
+        ref.append(m.clone())
+    ref = torch.stack(ref, dim=1)
+
+    # Parallel scan
+    par = magnitude_scan(coherence, alpha, beta)
+
+    assert torch.allclose(ref, par, atol=1e-5), \
+        f"Max diff: {(ref - par).abs().max().item():.2e}"
