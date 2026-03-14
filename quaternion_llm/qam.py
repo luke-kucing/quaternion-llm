@@ -17,14 +17,63 @@ Key properties:
     - Write is selective: only high-coherence tokens update a slot
     - Read produces a real-valued context vector added to the layer output
     - Slots are sequence-position state (not parameters) — reset each forward pass
-    - proj_slot compresses K*4 → slot_dim first, so proj_read is M*slot_dim → D
-      (avoids the M*K*4 → D linear being enormous)
+    - proj_slot compresses K*4 → slot_dim first, keeping proj_read small
+
+Performance:
+    The sequential loop is compiled with torch.compile which fuses it into
+    a single CUDA kernel via TorchDynamo, eliminating Python dispatch overhead
+    per step. The normalize is inlined as rsqrt to avoid F.normalize overhead.
 """
 
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 
-from .primitives import normalize_quat
+
+def _normalize(x: torch.Tensor) -> torch.Tensor:
+    """Inlined unit quaternion normalization — avoids F.normalize Python overhead."""
+    return x * torch.rsqrt((x * x).sum(dim=-1, keepdim=True).clamp(min=1e-12))
+
+
+def _qam_loop(
+    states: torch.Tensor,       # (B, T, K, 4)
+    slots: torch.Tensor,        # (B, M, K, 4)
+    write_threshold: torch.Tensor,  # (M,)
+    proj_slot_weight: torch.Tensor, # (slot_dim, K*4)
+    context: torch.Tensor,      # (B, T, M*slot_dim) — pre-allocated output
+    M: int,
+    slot_dim: int,
+) -> torch.Tensor:
+    """
+    Sequential QAM read/write loop, compiled by torch.compile.
+
+    Kept as a standalone function (not a method) so torch.compile can trace
+    it cleanly without Module overhead.
+    """
+    B, T, K, _ = states.shape
+
+    for t in range(T):
+        s_t = states[:, t]  # (B, K, 4)
+
+        # Coherence: ⟨s_t, slot_k⟩² averaged over K → (B, M)
+        coherence = (slots * s_t.unsqueeze(1)).sum(dim=-1).square().mean(dim=-1)
+
+        # Compress slots: (B, M, K*4) → (B, M, slot_dim) via weight matmul
+        slot_flat = slots.reshape(B * M, K * 4)
+        slot_compressed = F.linear(slot_flat, proj_slot_weight).reshape(B, M, slot_dim)
+
+        # Read: weight by coherence, flatten → (B, M*slot_dim)
+        context[:, t] = (slot_compressed * coherence.unsqueeze(-1)).reshape(B, M * slot_dim)
+
+        # Write: gate per slot, update and renormalize
+        gate = (coherence * write_threshold).unsqueeze(-1).unsqueeze(-1)  # (B, M, 1, 1)
+        slots = _normalize(slots + gate * s_t.unsqueeze(1))
+
+    return context
+
+
+# Compiled version — torch.compile traces the loop and fuses ops into CUDA kernels
+_qam_loop_compiled = torch.compile(_qam_loop, fullgraph=False)
 
 
 class QAMLayer(nn.Module):
@@ -44,16 +93,14 @@ class QAMLayer(nn.Module):
         self.M = n_slots
         self.slot_dim = slot_dim
 
-        # Learned initial slot orientations — one unit quaternion per slot per channel
-        # Init as identity (1, 0, 0, 0) so slots start neutral
+        # Learned initial slot orientations — identity quaternion (1, 0, 0, 0)
         self.slots_init = nn.Parameter(torch.zeros(1, n_slots, K, 4))
         nn.init.constant_(self.slots_init[..., 0], 1.0)
 
         # Per-slot write gate (pre-sigmoid), init negative = conservative writes
         self.w_write = nn.Parameter(torch.full((n_slots,), -2.0))
 
-        # Compress each slot from K*4 floats down to slot_dim before aggregating
-        # This keeps proj_read input size = M * slot_dim (small)
+        # Compress each slot K*4 → slot_dim, then M*slot_dim → D
         self.proj_slot = nn.Linear(K * 4, slot_dim, bias=False)
         self.proj_read = nn.Linear(n_slots * slot_dim, d_model, bias=False)
 
@@ -61,41 +108,19 @@ class QAMLayer(nn.Module):
         nn.init.normal_(self.proj_read.weight, std=0.02)
 
     def forward(self, states: torch.Tensor) -> torch.Tensor:
-        """
-        Args:
-            states: (B, T, K, 4) quaternion scan output
-        Returns:
-            context: (B, T, D) memory readout
-        """
         B, T, K, _ = states.shape
         M = self.M
         slot_dim = self.slot_dim
 
-        # Initialize slots for this batch from learned init — (B, M, K, 4)
-        slots = normalize_quat(self.slots_init).expand(B, -1, -1, -1).clone()
-
+        slots = _normalize(self.slots_init).expand(B, -1, -1, -1).clone()
         write_threshold = torch.sigmoid(self.w_write)  # (M,)
 
-        # Pre-allocate output to avoid building a Python list of T tensors
         context = torch.zeros(B, T, M * slot_dim, device=states.device, dtype=states.dtype)
 
-        for t in range(T):
-            s_t = states[:, t]  # (B, K, 4)
+        context = _qam_loop_compiled(
+            states, slots, write_threshold,
+            self.proj_slot.weight, context,
+            M, slot_dim,
+        )
 
-            # Coherence: ⟨s_t, slot_k⟩² averaged over K channels → (B, M)
-            coherence = (slots * s_t.unsqueeze(1)).sum(dim=-1).square().mean(dim=-1)
-
-            # Compress slots: (B, M, K*4) → (B, M, slot_dim)
-            slot_flat = slots.reshape(B, M, K * 4)
-            slot_compressed = self.proj_slot(slot_flat)  # (B, M, slot_dim)
-
-            # Read: weight compressed slots by coherence, flatten → (B, M*slot_dim)
-            weights = coherence.unsqueeze(-1)             # (B, M, 1)
-            context[:, t] = (slot_compressed * weights).reshape(B, M * slot_dim)
-
-            # Write: gate = coherence * write_threshold → (B, M, 1, 1)
-            gate = (coherence * write_threshold.unsqueeze(0)).unsqueeze(-1).unsqueeze(-1)
-            slots = normalize_quat(slots + gate * s_t.unsqueeze(1))
-
-        # Project aggregated slot reads to D
-        return self.proj_read(context)  # (B, T, D)
+        return self.proj_read(context)
