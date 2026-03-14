@@ -131,6 +131,8 @@ def train(config_name: str, grad_accum: int = 1):
     t0 = time.time()
 
     for epoch in range(cfg.num_epochs):
+        if cfg.max_steps and step >= cfg.max_steps:
+            break
         optimizer.zero_grad()
 
         for x, y in train_loader:
