@@ -20,7 +20,7 @@ All trained on WikiText-103, seq_len=1024, batch_size=8, lr=3e-4, SmolLM2 tokeni
 
 ### Val Loss Progression
 
-| step | pure | hybrid | QAM |
+| step | pure | hybrid | QAM (parallel fixed-slot) |
 |------|------|--------|-----|
 | 500  | 7.97 | — | — |
 | 1000 | 6.81 | — | — |
@@ -33,7 +33,7 @@ All trained on WikiText-103, seq_len=1024, batch_size=8, lr=3e-4, SmolLM2 tokeni
 | 4500 | 5.67 | — | 5.61 |
 | 5000 | 5.62 | 5.42 | 5.56 |
 | 5500 | 5.56 | 5.36 | 5.52 |
-| 6000 | 5.52 | 5.30 | 5.30 |
+| 6000 | 5.52 | 5.30 | 5.49 (killed) |
 | 6500 | 5.48 | 5.25 | — |
 | 7000 | 5.45 | 5.21 | — |
 | 7500 | 5.42 | — | — |
@@ -59,7 +59,7 @@ All trained on WikiText-103, seq_len=1024, batch_size=8, lr=3e-4, SmolLM2 tokeni
 |-------|------|----------|------|
 | Pure | 16000 | ~5.1 | `checkpoints/wikitext-small-5070/step_0016000.pt` |
 | Hybrid | 40000 | 4.4984 | `checkpoints/wikitext-small-hybrid-5070/step_0040000.pt` |
-| QAM | in progress | — | — |
+| QAM (parallel fixed-slot) | 6000 (killed) | 5.49 | `checkpoints/wikitext-small-qam-5070/step_0006000.pt` |
 
 ---
 
