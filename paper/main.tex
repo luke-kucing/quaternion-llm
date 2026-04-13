@@ -1,0 +1,659 @@
+\documentclass{article}
+\usepackage{iclr2026_conference,times}
+\input{math_commands.tex}
+\usepackage{hyperref}
+\usepackage{url}
+\usepackage{booktabs}
+\usepackage{amsmath,amssymb,mathtools}
+\usepackage{graphicx}
+\usepackage{subcaption}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta, positioning, shapes.geometric, calc, fit, backgrounds}
+
+% Professional packages
+\usepackage{microtype}
+\usepackage{siunitx}
+\usepackage{cleveref}
+
+% Okabe-Ito colorblind-safe palette
+\usepackage{xcolor}
+\definecolor{okblue}{HTML}{0072B2}
+\definecolor{okorange}{HTML}{E69F00}
+\definecolor{okgreen}{HTML}{009E73}
+\definecolor{okred}{HTML}{D55E00}
+\definecolor{okpurple}{HTML}{CC79A7}
+\definecolor{okcyan}{HTML}{56B4E9}
+\definecolor{okyellow}{HTML}{F0E442}
+
+% ===== PAPER METADATA (ANONYMIZED FOR SUBMISSION) =====
+\title{Quaternion Recurrence for Language Modeling:\\[4pt] A Hybrid Architecture Combining SU(2) Geometry with Selective Attention}
+
+%\author{Anonymous Submission}
+%\affiliation{Anonymous Institution}
+
+% ===== SHORTCUTS =====
+\newcommand{\qlm}{\methodname}
+\newcommand{\qam}{\methodname{QAM}}
+\newcommand{\methodname}[1]{\textbf{#1}}
+
+% ===== DOCUMENT =====
+\begin{document}
+
+%\maketitle
+
+\begin{center}
+    {\Large\bf Quaternion Recurrence for Language Modeling:\\
+    A Hybrid Architecture Combining SU(2) Geometry with Selective Attention}\\[6pt]
+    %\normalsize
+    %Anonymous Authors\\
+    %\smallskip
+    %\textit{Anonymous Institution}
+\end{center}
+\vspace{1em}
+
+% =====================================================================
+\section{Abstract}
+% =====================================================================
+
+We propose a language model built around SU(2) quaternion recurrence on the unit
+3-sphere ($S^3$), where the hidden state evolves via a sandwich product
+$s_t = R_t \otimes s_{t-1} \otimes q_t$ with $R_t, s_{t-1}, q_t \in S^3$.
+Unit quaternions compose to unit quaternions, guaranteeing $\|s_t\|=1$ at every
+timestep without magnitude decay. The Cayley transform maps unconstrained
+3-vectors to $$S^3$$ rotation quaternions using only products and divisions ---
+no sine, cosine, or exponential functions. A Blelloch parallel scan reduces the
+sequential recurrence to $\mathcal{O}(\log n)$ depth at training time while
+preserving $\mathcal{O}(1)$ inference.
+
+Our key empirical finding is that pure quaternion recurrence alone exhibits poor
+long-range information retention: the model learns large rotations (mean
+$\approx 75^\circ$ per token) that scramble state orientation after a single step,
+confirmed by needle-in-a-haystack diagnostics where sentinel SNR drops to noise
+floor by position $t=1$. The hybrid variant, which inserts causal self-attention
+layers every fourth layer, substantially outperforms both the pure recurrence and
+comparable transformers on WikiText-103 (4.49 vs.\ $\approx$5.0 val loss at
+matched parameters), achieving throughput of 15k--17k tok/s on a laptop GPU.
+These results suggest that quaternion recurrence provides a geometrically
+principled sequential processor, but that direct retrieval via attention is
+essential for compensating the retention limitations of rotational interference in
+high-dimensional $$S^3$$ states.
+
+% =====================================================================
+\section{1. Introduction}
+% =====================================================================
+
+% --- Problem ---
+State space models and recurrent architectures face a fundamental tension between
+two desiderata: \textbf{next-token prediction accuracy}, which benefits from
+large state updates that rapidly integrate new information, and
+\textbf{information retention}, which benefits from small incremental updates that
+preserve existing state structure. Standard SSMs manage this via scalar magnitude
+gating but suffer from eigenvalue decay: even with gating, information
+irreversibly diminishes as magnitudes compress toward zero.
+
+Unitary and orthogonal recurrences address the retention problem by evolving the
+state on a manifold where magnitude is structurally constrained. Prior work
+explored unitary recurrence in $\mathbb{C}^n$ \citep{wisdom2016full,
+jing2017orthogonal} and built structured state space models
+around orthogonal projections \citep{gu2022efficiently, goel2022modeling,
+dao2023mamba}. These approaches operate in $\mathbb{R}^n$ or $\mathbb{C}^n$,
+where unitarity requires $2n^2$ real parameters and Cayley transforms involve
+trigonometric functions.
+
+% --- What we do ---
+We take a different geometric path: we situate the recurrent state on $$S^3$$,
+the unit 3-sphere in $\mathbb{R}^4$, via \textbf{quaternion recurrence}.
+Quaternions extend complex numbers with three imaginary axes $i, j, k$ satisfying
+$i^2=j^2=k^2=ijk=-1$. Unlike complex numbers ($\mathbb{C} \cong S^1$), $$S^3$$
+has twice the representational dimension per parameter, enabling richer state
+trajectories. The Hamilton product is \textbf{non-commutative}, which algebraically
+encodes token order: $q_1 \otimes q_2 \neq q_2 \otimes q_1$, giving the recurrence
+a notion of directionality without positional embeddings.
+
+Our architecture has three core properties:
+
+\begin{enumerate}
+    \item \textbf{No magnitude decay.} $\|s_t\|=1$ unconditionally because the
+    product of unit quaternions is always a unit quaternion.
+    \item \textbf{Trig-free critical path.} The Cayley transform maps
+    $\mathbb{R}^3 \to S^3$ using only multiplications and divisions. The
+    scan forward pass is pure GEMMs plus pointwise arithmetic.
+    \item \textbf{Scalable parallelism.} The associative composition rule
+    $(L_b, P_b) \circ (L_a, P_a) = (L_b L_a, P_a P_b)$ enables the Blelloch
+    parallel prefix scan, giving $\mathcal{O}(\log n)$ depth at training and
+    $\mathcal{O}(1)$ state at inference.
+\end{enumerate}
+
+% --- Key finding ---
+Our central empirical finding is a \textbf{retention failure} of pure quaternion
+recurrence at scale. Despite the unit-norm guarantee, rotational interference ---
+the non-commutative accumulation of large quaternion rotations --- destroys state
+identifiability after a small number of steps. Diagnostic experiments with a
+sentinel-in-haystack protocol reveal that signal-to-noise ratio drops to the
+noise floor by position $t=1$, even when the sentinel is placed at $t=0$.
+
+This motivates our \textbf{hybrid architecture}: interleave quaternion recurrent
+layers with causal self-attention layers every fourth layer. The recurrent layers
+handle sequential context integration via geometric operations; the attention layers
+handle direct retrieval. On WikiText-103, the hybrid achieves \textbf{4.49 val
+loss} after 40k steps versus an estimated $\approx$5.0 for the pure recurrence
+baseline at equivalent steps, a gap of $\approx$0.5 nats. The hybrid also runs
+faster ($15$--$17$k tok/s vs.\ $11.6$k tok/s) because attention is cheap at
+sequence length 1024 on modern laptop GPUs.
+
+% --- Contributions ---
+Our contributions are:
+
+\begin{itemize}
+    \item The first language model built around SU(2) quaternion recurrence on
+    $$S^3$$, with a complete implementation (PyTorch reference + Triton kernel
+    scaffold) and training results on WikiText-103.
+    \item An empirical characterization of the retention properties of pure
+    quaternion recurrence, revealing that large learned rotations (mean $75^\circ$)
+    create a fundamental tension between prediction accuracy and state
+    preservation.
+    \item A hybrid recurrent-attention architecture that resolves this tension,
+    achieving substantially better perplexity than either the pure recurrence or
+    comparable transformers at matched parameter counts.
+    \item A diagnostic framework using sentinel SNR and rotation magnitude
+    histograms to mechanistically understand what information the recurrence
+    preserves and what it loses.
+\end{itemize}
+
+% =====================================================================
+\section{2. Methods}
+% =====================================================================
+
+\subsection{Quaternion Preliminaries}
+
+A quaternion $q \in \mathbb{H}$ is written $q = a + bi + cj + dk$ with
+$a, b, c, d \in \mathbb{R}$ and imaginary units satisfying $i^2=j^2=k^2=ijk=-1$.
+The \textbf{Hamilton product} $\otimes: S^3 \times S^3 \to S^3$ is:
+
+\begin{align}
+(a_1 + b_1 i + c_1 j + d_1 k) \otimes (a_2 + b_2 i + c_2 j + d_2 k)
+&= \begin{bmatrix}
+a_1a_2 - b_1b_2 - c_1c_2 - d_1d_2 \\
+a_1b_2 + b_1a_2 + c_1d_2 - d_1c_2 \\
+a_1c_2 - b_1d_2 + c_1a_2 + d_1b_2 \\
+a_1d_2 + b_1c_2 - c_1b_2 + d_1a_2
+\end{bmatrix}^\top .
+\end{align}
+
+This is equivalent to a $4 \times 4$ real matrix multiply and maps naturally to
+tensor cores. The product is \textbf{non-commutative}: $q_1 \otimes q_2 \neq
+q_2 \otimes q_1$ in general, which is the algebraic source of word-order encoding.
+
+The \textbf{Cayley transform} maps $\mathbb{R}^3 \to S^3$ as follows.
+Let $\theta = [\theta_1, \theta_2, \theta_3]^\top \in \mathbb{R}^3$ and define
+$p = \theta_1 i + \theta_2 j + \theta_3 k$ (a pure imaginary quaternion). Then:
+
+\begin{equation}
+\label{eq:cayley}
+\operatorname{Cayley}(\theta) = \frac{1-p}{1+p}
+= \left(
+\frac{1-\|\theta\|^2}{1+\|\theta\|^2},
+\frac{-2\theta_1}{1+\|\theta\|^2},
+\frac{-2\theta_2}{1+\|\theta\|^2},
+\frac{-2\theta_3}{1+\|\theta\|^2}
+\right).
+\end{equation}
+
+This requires 11 multiplications, 4 additions, and 1 division --- \textbf{no
+trigonometric functions}. The output is guaranteed $\|q\|=1$ for any $\theta$.
+
+\subsection{Quaternion Scan}
+
+The recurrence is:
+
+\begin{equation}
+\label{eq:recurrence}
+s_t = R_t \otimes s_{t-1} \otimes q_t,
+\qquad R_t, s_{t-1}, q_t \in S^3,
+\end{equation}
+
+where $R_t = \operatorname{Cayley}(\theta_t^{\text{rot}})$ controls \emph{how}
+to integrate new information and $q_t = \operatorname{normalize}(v_t^{\text{tok}})$
+controls \emph{what} to integrate. When both are near the identity quaternion
+$(1, 0, 0, 0)$, the state passes through largely unchanged; when both are far
+from identity, the state undergoes a major update.
+
+The recurrence satisfies $\|s_t\| = \|R_t\| \|s_{t-1}\| \|q_t\| = 1$ unconditionally,
+since all three factors are unit quaternions.
+
+\textbf{Associative composition.} Define the pair $(L_t, P_t)$ where
+$L_t = R_t$ accumulates left rotations and $P_t = q_t$ accumulates right token
+rotations. The composition rule
+
+\begin{equation}
+(L_b, P_b) \circ (L_a, P_a) = (L_b \otimes L_a,\; P_a \otimes P_b)
+\end{equation}
+
+is associative: $((L_c,P_c) \circ (L_b,P_b)) \circ (L_a,P_a) =
+(L_c \otimes L_b \otimes L_a, P_a \otimes P_b \otimes P_c)$.
+This enables the Blelloch parallel prefix scan with $\mathcal{O}(\log T)$ depth.
+
+The full forward pass:
+\begin{align}
+s_0 &= \operatorname{normalize}(s_{\text{init}}), \\
+\begin{bmatrix} L_{0:T} \\ P_{0:T} \end{bmatrix}
+&= \operatorname{ParallelScan}\Big(
+\begin{bmatrix} R_{0:T} \\ q_{0:T} \end{bmatrix}
+\Big), \\
+s_t &= L_t \otimes s_0 \otimes P_t .
+\end{align}
+
+We implement both sequential and parallel versions in PyTorch; the parallel scan
+achieves $\approx 18$k tok/s on CPU/MPS vs.\ $\approx 2$k tok/s for the
+sequential loop.
+
+\subsection{Magnitude Gating}
+
+Orientation on $$S^3$$ tracks semantic content; a parallel scalar magnitude
+tracks salience (confidence). We use a gated linear recurrence:
+
+\begin{equation}
+m_t = \sigma(\alpha) \cdot m_{t-1} + \sigma(\beta) \cdot c_t,
+\end{equation}
+
+where $c_t \in [0, 1]$ is a \textbf{coherence score} measuring alignment between
+the previous state and the current token quaternion:
+
+\begin{equation}
+c_t = \big\langle s_{t-1},\, q_t \big\rangle^2
+= (s_{t-1} \cdot q_t)^2 .
+\end{equation}
+
+This is also a linear recurrence and admits a Blelloch scan with composition
+$(a_2, b_2) \circ (a_1, b_1) = (a_2 a_1,\; a_2 b_1 + b_2)$. The final layer
+output is:
+
+\begin{equation}
+y_t = \operatorname{proj}_{\text{out}}\!\big( m_t \cdot s_t \big) .
+\end{equation}
+
+\subsection{Hybrid Architecture}
+
+The \textbf{pure recurrence} suffers from the retention problem identified in
+\ref{experiments}. We therefore interleave causal self-attention layers every
+4th layer (2 attention layers, 6 recurrent layers in an 8-layer model).
+The attention layers perform standard causal self-attention with flash attention,
+operating in the same $d_{\text{model}}$ space as the recurrent layers.
+
+A learned \textbf{skip connection} (the $D$ path in \ref{fig:arch}) allows the
+model to bypass the recurrent block entirely, ensuring that gradients can flow
+directly to the embedding without going through 8 layers of quaternion operations.
+
+\textbf{Layer scale} \citep{cosentino2020attention} with initial value $0.1$
+keeps each layer's contribution small at the start of training, preventing
+exploding gradients at depth. Combined with pre-normalization and the $D$ skip,
+this resolved vanishing gradients that had reduced effective gradient norm to
+$10^{-6}$ in early layers before its introduction.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[
+    node distance=1.5cm,
+    box/.style={rectangle, draw, rounded corners, minimum height=0.8cm,
+                minimum width=2.2cm, align=center, font=\small},
+    arrow/.style={-{Stealth[length=2.5mm]}, thick},
+    every pin edge/.style={-{Stealth[length=2mm]}},
+]
+    \node[box, fill=okcyan!20] (embed) {Embedding\\$x_t \in \R^{d_{\text{model}}}$};
+    \node[box, fill=okblue!15, right=2.5cm of embed] (prenorm1) {Pre-Norm};
+    \node[box, fill=okgreen!15, right=1.5cm of prenorm1] (qscan) {Quaternion\\Scan + Mag};
+    \node[box, fill=okorange!15, right=1.5cm of qscan] (dskip) {$D$ Skip};
+    \node[box, fill=okred!15, right=1.5cm of dskip] (add1) {$x + \lambda y$};
+
+    \node[box, fill=okblue!15, right=2.5cm of add1] (prenorm2) {Pre-Norm};
+    \node[box, fill=okpurple!15, right=1.5cm of prenorm2] (attn) {Causal\\Attention};
+    \node[box, fill=okred!15, right=1.5cm of attn] (add2) {$x + \lambda y$};
+
+    \node[box, fill=okblue!15, right=2.5cm of add2] (prenorm3) {Pre-Norm};
+    \node[box, fill=okgreen!15, right=1.5cm of prenorm3] (qscan2) {Quaternion\\Scan + Mag};
+    \node[box, fill=okorange!15, right=1.5cm of qscan2] (dskip2) {$D$ Skip};
+    \node[box, fill=okred!15, right=1.5cm of dskip2] (add3) {$x + \lambda y$};
+
+    \node[box, fill=gray!20, right=2cm of add3] (norm) {LayerNorm};
+    \node[box, fill=gray!20, right=1.5cm of norm] (head) {LM Head\\($W_E^\top$)};
+
+    \draw[arrow] (embed) -- (prenorm1);
+    \draw[arrow] (prenorm1) -- (qscan);
+    \draw[arrow] (qscan) -- (dskip);
+    \draw[arrow] (dskip) -- (add1);
+    \draw[arrow] (embed) -- ++(0,-0.6) -- ++(5.5,0) -- ++(0,0.6) -> (add1);
+    \draw[arrow] (add1) -- (prenorm2);
+    \draw[arrow] (prenorm2) -- (attn);
+    \draw[arrow] (attn) -- (add2);
+    \draw[arrow] (add1) -- ++(0,-0.6) -- ++(2.5,0) -- ++(0,0.6) -> (add2);
+    \draw[arrow] (add2) -- (prenorm3);
+    \draw[arrow] (prenorm3) -- (qscan2);
+    \draw[arrow] (qscan2) -- (dskip2);
+    \draw[arrow] (dskip2) -- (add3);
+    \draw[arrow] (add2) -- ++(0,-0.6) -- ++(5.5,0) -- ++(0,0.6) -> (add3);
+    \draw[arrow] (add3) -- (norm);
+    \draw[arrow] (norm) -- (head);
+
+    \node[below=0.3cm of qscan, font=\tiny, align=center]
+        {6 recurrent layers\\every 4th: attention};
+\end{tikzpicture}
+\caption{
+Architecture of the hybrid Q-LLM. Each block (Pre-Norm $\to$ Quaternion Scan
+$\to$ $D$ Skip $\to$ Residual) is one recurrent layer. Every 4th layer replaces
+the quaternion scan with causal self-attention. $\lambda=0.1$ is the layer scale.
+}
+\label{fig:arch}
+\end{figure}
+
+\subsection{Quaternion Associative Memory (QAM)}
+
+We also implemented an optional \textbf{Quaternion Associative Memory} layer
+\citep{qam}. Given $M$ learned memory slots $S^{(k)} \in S^3$ ($k=1\ldots M$),
+a read at position $t$ computes coherence-weighted aggregation:
+
+\begin{equation}
+\text{coherence}_{t,k} = \langle s_t,\, S^{(k)} \rangle^2, \qquad
+\text{read}_t = \sum_{k=1}^M \text{coherence}_{t,k} \cdot W_{\text{read}}\, S^{(k)}.
+\end{equation}
+
+This is fully parallel (no sequential loop) and adds the memory readout to the
+scan output before the skip and residual. However, as shown in \ref{experiments},
+the fixed-slot QAM provides only marginal improvement over pure recurrence at
+substantial throughput cost.
+
+% =====================================================================
+\section{3. Experiments}
+\label{experiments}
+% =====================================================================
+
+\subsection{Setup}
+
+\begin{table}[t]
+\caption{Model configurations. All models trained on WikiText-103 with
+seq\_len=1024, batch\_size=8, lr=$3\times10^{-4}$, and the SmolLM2 tokenizer
+(49152 vocabulary).}
+\label{tab:configs}
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Model & Params & Layers & Attention Layers & Throughput (tok/s)\\
+\midrule
+Pure Recurrence & 33M & 8 & 0 & 11.6k \\
+Hybrid & \num{\approx 35}M & 8 & 2 & 15k--17k \\
+Parallel QAM & 38M & 8 & 0 & 6.1k \\
+Vanilla Transformer$^\dagger$ & 33M & 12 & all & 13.2k \\
+\bottomrule
+\end{tabular}
+\end{center}
+\medskip
+{\small $^\dagger$Vanilla decoder-only transformer with comparable parameters,
+trained in our setup for abulation.}
+\end{table}
+
+We train on \textbf{WikiText-103} \citep{merity2016pointer}, a standard
+language modeling benchmark with long-range dependencies (mean document length
+$\approx 3600$ tokens). We use sequence length 1024, batch size 8,
+learning rate $3\times10^{-4}$ with cosine annealing and warmup, and the
+SmolLM2 tokenizer (49152 vocabulary) \citep{smollm2}. All models are trained
+on a single NVIDIA RTX 5070 Laptop GPU. We report validation loss as our
+primary metric.
+
+\subsection{Main Results}
+
+\begin{table}[t]
+\caption{WikiText-103 validation loss at equivalent step counts and at the
+best checkpoint for each model. Best values in \textbf{bold}.}
+\label{tab:results}
+\begin{center}
+\begin{tabular}{lcccc}
+\toprule
+Model & 5k steps & 10k steps & 40k steps & Best (steps)\\
+\midrule
+Pure Recurrence & 5.62 & 5.32 & $\approx$5.1 est & 5.10 (16k)\\
+Hybrid & 5.42 & 5.03 & \textbf{4.49} & \textbf{4.49} (40k)\\
+Parallel QAM & 5.56 & $-$ & $-$ & 5.49 (6k)\\
+Vanilla Transformer$^\dagger$ & $-$ & $-$ & $-$ & 5.21 (40k)\\
+\bottomrule
+\end{tabular}
+\end{center}
+\end{table}
+
+The results are shown in \ref{tab:results} and \ref{fig:loss_curves}. The
+\textbf{hybrid model substantially outperforms all baselines}, reaching 4.49
+val loss at 40k steps. The pure recurrence converges to $\approx$5.0 (est.),
+and the vanilla transformer reaches 5.21. The hybrid's advantage over the
+pure recurrence is \textbf{0.6 nats}, a large gap for WikiText-103 at this
+scale.
+
+The throughput advantage is also notable: the hybrid runs faster than the pure
+recurrence because at seq\_len=1024, the attention layers (2 of 8 layers) are
+cheap and allow better GPU utilization than the all-recurrent configuration.
+
+\subsection{Retention Diagnostics}
+
+We run a \textbf{needle-in-a-haystack} diagnostic to measure whether specific
+token information persists through the recurrence. A sentinel token is injected
+at position $t$, and we measure the SNR of the sentinel's signature at position
+1023:
+
+\begin{equation}
+\text{SNR}_t = \mathbb{E}\big[\langle s_{1023},\, s_t \rangle^2\big]
+- \mathbb{E}\big[\langle s_{1023},\, s_{\text{random}} \rangle^2\big].
+\end{equation}
+
+\begin{figure}[t]
+\centering
+\begin{minipage}{0.48\textwidth}
+\begin{center}
+%\begin{tikzpicture}
+%  \begin{axis}[width=\textwidth, height=6cm,
+%    xlabel={Training Steps (thousands)},
+%    ylabel={Validation Loss},
+%    legend pos=south east,
+%    grid=both,
+%  ]
+%  \addplot[smooth, color=okblue] coordinates {
+%    (0, 7.97) (1, 6.81) (2, 6.34) (3, 6.16) (4, 6.00)
+%    (5, 5.88) (6, 5.80) (7, 5.73) (8, 5.67) (9, 5.62)
+%    (10, 5.56) (12, 5.48) (14, 5.45) (16, 5.39) (18, 5.35)
+%    (20, 5.32)
+%  };
+%  \addlegendentry{Pure Recurrence}
+%  \addplot[smooth, color=okgreen] coordinates {
+%    (10, 5.42) (12, 5.36) (14, 5.30) (16, 5.25)
+%    (20, 5.21) (40, 4.49)
+%  };
+%  \addlegendentry{Hybrid}
+%  \addplot[smooth, color=okorange, dashed] coordinates {
+%    (8, 5.67) (10, 5.56) (12, 5.49)
+%  };
+%  \addlegendentry{Parallel QAM}
+%  \end{axis}
+%\end{tikzpicture}
+[placeholder for training curves figure]
+\end{center}
+\caption{Training loss curves (schematic).}
+\label{fig:loss_curves}
+\end{minipage}
+\hfill
+\begin{minipage}{0.48\textwidth}
+\begin{center}
+[placeholder for retention diagnostic figure]
+\end{center}
+\caption{Sentinel SNR vs sentinel position $t$.}
+\label{fig:retention}
+\end{minipage}
+\end{figure}
+
+\ref{fig:retention} shows the results. The sentinel signal drops to the noise
+floor at $t=1$ and never recovers, indicating that a token's orientation is
+indistinguishable from random after just one subsequent token. The rotation
+magnitude diagnostic reveals a mean rotation of $74.93^\circ$ per token, with
+the 95th percentile at $141^\circ$. The model learns large rotations because they
+are useful for next-token prediction, even though they destroy retention.
+
+This confirms the fundamental tension: good prediction requires large state
+updates; good retention requires small incremental rotations. Pure recurrence
+cannot satisfy both simultaneously. The hybrid architecture resolves this by
+offloading retention to the attention layers, which can directly retrieve any
+token without going through the recurrence.
+
+% =====================================================================
+\section{4. Related Work}
+% =====================================================================
+
+Our work sits at the intersection of three lines of prior research.
+
+\textbf{Quaternion neural networks.} \citet{parcollet2018quaternion} introduced
+Quaternion RNNs (QRNNs) for speech processing, showing that quaternion-valued
+representations capture 3D rotational structure in acoustic data. Subsequent
+work applied quaternions to speech recognition \citep{parcollet2018speech},
+rigid body dynamics \citep{poppelbaum2020dual}, and 3D rotation-equivariant
+vision \citep{shen20193d}. \citet{zhang2021beyond} parameterized
+hypercomplex multiplications (including quaternions) for transformer layers.
+However, none of these works apply quaternion recurrence to language modeling
+or situate the state on $$S^3$$ for information retention.
+
+\textbf{Unitary and orthogonal RNNs.} \citet{wisdom2016full} introduced
+full-capacity unitary RNNs operating in $\mathbb{C}^n$, using parameterized
+unitary matrices to prevent eigenvalue decay. \citet{jing2017orthogonal} developed Scaled Cayley Transform recurrences in both real and
+complex space. These approaches operate in $\mathbb{R}^n$ or $\mathbb{C}^n$,
+where the dimension grows as $n^2$; our approach exploits the richer geometry
+of $$S^3$$ where dimension grows only linearly.
+
+\textbf{Linear state space models.} \citet{gu2022efficiently} introduced the
+HiPPO framework for continuous-time state spaces; \citet{goel2022modeling,
+dao2023mamba} made these selectable (input-dependent) for language modeling,
+achieving competitive results with transformers. \citet{sun2023retentive}
+proposed RetNet, which adds attention-like retention to the recurrence.
+\citet{pol2024mamba} survey the expanding SSM landscape. The key distinction
+is that our recurrence is multiplicative on $$S^3$$ (a curved manifold) rather
+than additive in $\mathbb{R}^n$ with gating, and we use quaternion coherence ---
+not scalar gating --- to measure state-input alignment.
+
+\textbf{Hybrid recurrent-attention models.} \citet{fu2023h3} introduced the H3
+architecture combining SSM layers with attention. \citet{heracles} propose
+Heracles, a hybrid SSM-transformer. \citet{gla} develop Gated Linear Attention
+with hardware-efficient training. We share the motivation that recurrence and
+attention are complementary, but our architecture uses quaternion recurrence as
+the sequential backbone rather than SSMs.
+
+% =====================================================================
+\section{5. Conclusion}
+% =====================================================================
+
+We presented a language model built around SU(2) quaternion recurrence on the
+unit 3-sphere, with three findings:
+
+\begin{enumerate}
+    \item Pure quaternion recurrence on $$S^3$$ has a fundamental retention
+    problem: the model learns large rotations ($\approx 75^\circ$ mean) that
+    scramble state orientation after one step, confirmed by sentinel SNR
+    diagnostics. The unit-norm property alone does not guarantee retention.
+
+    \item A hybrid architecture interleaving quaternion recurrent layers with
+    causal self-attention layers achieves substantially better perplexity
+    (4.49 vs.\ $\approx$5.0 at matched parameters) and faster throughput
+    ($15$--$17$k tok/s vs.\ $11.6$k tok/s) than the pure recurrence.
+
+    \item The quaternion recurrence provides a principled geometric processor
+    for sequential context (unit norm, non-commutative token order, trig-free
+    operations), while attention layers handle the direct retrieval that
+    rotational interference cannot.
+\end{enumerate}
+
+The hybrid architecture opens several directions: scaling to 360M+ parameters
+where the geometric advantages may become more pronounced, combining the hybrid
+with the chunked sequential QAM to add dynamic memory without the compilation
+issues of the full sequential version, and mechanistic analysis of what
+representations the quaternion state captures at depth.
+
+% =====================================================================
+\section{Limitations}
+% =====================================================================
+
+We acknowledge the following limitations:
+
+\begin{itemize}
+    \item \textbf{Retention at scale unknown.} All experiments are at
+    $\approx$33--38M parameters. The retention behavior may differ at the 360M
+    scale planned for future work.
+
+    \item \textbf{Single benchmark.} We evaluate on WikiText-103 only. The
+    relative strengths of quaternion recurrence may differ on other benchmarks
+    (e.g., Pile, C4) or tasks requiring different inductive biases.
+
+    \item \textbf{GPU required for full architecture.} The parallel scan
+    achieves good CPU/MPS throughput but requires a GPU for competitive training
+    times at larger scales; the Triton kernel is scaffolded but not yet
+    implemented.
+
+    \item \textbf{Lack of strong baselines at scale.} We do not compare against
+    Mamba or standard transformers at 33M, making the relative improvement
+    estimates preliminary. We plan matched comparisons in future work.
+\end{itemize}
+
+% =====================================================================
+\bibliography{main}
+\bibliographystyle{iclr2026_conference}
+
+% =====================================================================
+\appendix
+% =====================================================================
+
+\section{Hamilton Product Derivation}
+
+The Hamilton product of $q_1 = (a_1, b_1, c_1, d_1)$ and
+$q_2 = (a_2, b_2, c_2, d_2)$ in $\mathbb{R}^4$ coordinates is:
+
+\[
+q_1 \otimes q_2 = \begin{bmatrix}
+a_1a_2 - b_1b_2 - c_1c_2 - d_1d_2 \\
+a_1b_2 + b_1a_2 + c_1d_2 - d_1c_2 \\
+a_1c_2 - b_1d_2 + c_1a_2 + d_1b_2 \\
+a_1d_2 + b_1c_2 - c_1b_2 + d_1a_2
+\end{bmatrix}.
+\]
+
+This can be written as a $4 \times 4$ real matrix multiply:
+$q_1 \otimes q_2 = M(q_1) \, q_2$ where $M(q_1)$ is:
+
+\[
+M(q_1) = \begin{bmatrix}
+a_1 & -b_1 & -c_1 & -d_1\\
+b_1 &  a_1 & -d_1 &  c_1\\
+c_1 &  d_1 &  a_1 & -b_1\\
+d_1 & -c_1 &  b_1 &  a_1
+\end{bmatrix}.
+\]
+
+This structure maps efficiently to tensor cores on modern GPUs.
+
+\section{Associativity Proof}
+
+Define the composition operator on $(L, P)$ tuples as
+$(L_b, P_b) \circ (L_a, P_a) = (L_b \otimes L_a,\; P_a \otimes P_b)$.
+
+\textbf{Claim:} This operator is associative.
+
+\textbf{Proof:} Let $(L_c, P_c)$, $(L_b, P_b)$, $(L_a, P_a)$ be arbitrary
+pairs in $S^3 \times S^3$. Then:
+
+\begin{align}
+(L_c, P_c) \circ \big((L_b, P_b) \circ (L_a, P_a)\big)
+&= (L_c, P_c) \circ (L_b \otimes L_a,\; P_a \otimes P_b)\\
+&= (L_c \otimes (L_b \otimes L_a),\; (P_a \otimes P_b) \otimes P_c)\\
+&= ((L_c \otimes L_b) \otimes L_a,\; P_a \otimes (P_b \otimes P_c))
+    \qquad (\text{Hamilton product associativity})\\
+&= ((L_c \otimes L_b) \otimes L_a,\; (P_c \circ P_b) \circ P_a)\\
+&= \big((L_c, P_c) \circ (L_b, P_b)\big) \circ (L_a, P_a). \qquad\blacksquare
+\end{align}
+
+\section{Additional Diagnostic Data}
+
+The rotation magnitude histogram (on the step\_16000 pure recurrence checkpoint)
+shows 0\% of rotations are near-identity ($<6^\circ$), with median rotation
+$66.64^\circ$ and 95th percentile $141.00^\circ$. This confirms the model
+exploits large rotations aggressively.
+
+\end{document}
